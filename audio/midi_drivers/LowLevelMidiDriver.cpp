@@ -27,6 +27,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "XMidiSequence.h"
 
 #include <chrono>
+#ifdef __EMSCRIPTEN__
+#	include <emscripten.h>
+#endif
 #include <cstring>
 #include <mutex>
 // If the time to wait is less than this then we yield instead of waiting on the
@@ -446,7 +449,14 @@ bool LowLevelMidiDriver::waitTillNoComMessages(std::chrono::milliseconds timeout
 			return false;
 		}
 		yield();
+#ifdef __EMSCRIPTEN__
+		// Without threads the messages are processed in the audio callback, which the
+		// browser can only run while the main thread yields; a busy sleep would block
+		// until the timeout expires.
+		emscripten_sleep(1);
+#else
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
 	}
 
 	return true;
