@@ -2099,6 +2099,17 @@ static void Handle_event(SDL_Event& event) {
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
 		gwin->lose_focus();
 		break;
+#ifdef __EMSCRIPTEN__
+	case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+		// The browser can end fullscreen on its own (Esc, F11). Follow it, otherwise
+		// Exult keeps its fullscreen surfaces in the smaller window.
+		if (gwin->get_win()->is_fullscreen()) {
+			setup_video(false, TOGGLE_FULLSCREEN);
+			config->set("config/video/fullscreen", "no", true);
+			gwin->set_all_dirty();
+		}
+		break;
+#endif
 	case SDL_EVENT_QUIT:
 		gwin->get_gump_man()->okay_to_quit();
 		break;
