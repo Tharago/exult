@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Exult (Emscripten)</title>
+<style>
+html,body{margin:0;height:100%;background:#000;color:#ccc;font:14px sans-serif}
+#canvas{position:absolute;image-rendering:pixelated;outline:none}
+#status{position:fixed;left:8px;bottom:6px;opacity:.75}
+</style></head>
+<body>
+<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<div id="status">Loading …</div>
+<script src="packages.js"></script>
+<script>
+// Exult in the browser. URL parameters: ?game=bg (default) or ?game=si, optional &mod=<mod name> (e.g. Keyring, sifixes).
+// Data packages are made by web/package.sh from your own game files; packages.js lists what is there.
+const params = new URLSearchParams(location.search);
+const game = params.get('game') === 'si' ? 'si' : 'bg';
+const mod = params.get('mod');
+const have = name => (window.EXULT_PACKAGES || []).includes(name);
+const HOME = '/home/web_user';    // IndexedDB: exult.cfg, saves, gamedat
+const CFG = `<config>
+ <disk>
+  <data_path>/exult/data</data_path>
+  <game>
+   <blackgate><path>/u7/blackgate</path></blackgate>
+   <serpentisle><path>/u7/serpentisle</path></serpentisle>
+  </game>
+ </disk>
+ <video><fullscreen>no</fullscreen></video>
+</config>
+`;
+const status = document.getElementById('status');
+let syncing = false;
+function save() {
+  if (syncing || !window.FS) return;
+  syncing = true;
+  FS.syncfs(false, e => { syncing = false; if (e) console.warn('syncfs', e); });
+}
+var Module = {
+  canvas: document.getElementById('canvas'),
+  print: t => console.log(t),
+  printErr: (() => {
+    // SDL 3.2.4 reports "rect has a negative size" on every frame with logical presentation; show each text once.
+    const seen = new Set();
+    return t => { if (t.startsWith('A SDL error occurred')) { if (seen.has(t)) return; seen.add(t); } console.warn(t); };
+  })(),
+  // Exult quit (needs -sEXIT_RUNTIME=1): keep the saves, stop the sound, close the tab where the browser allows it.
+  onExit: code => {
+    try { save(); } catch (_) {}
+    try { const ac = Module.SDL3 && Module.SDL3.audioContext; if (ac) ac.close(); } catch (_) {}
+    document.getElementById('canvas').style.display = 'none';
+    status.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;opacity:1';
+    status.textContent = 'Exult has quit. You can close this tab.';
+    setTimeout(() => window.close(), 1500);
+  },
+  setStatus: t => { status.textContent = t; if (!t) status.style.display = 'none'; },
+  preRun: [() => {
+    // SDL 3.2.4 removes its keyboard handlers on window re-creation only if the target is given as a selector;
+    // otherwise stale handlers stay (doubled keys, no text input).
+    ENV.SDL_EMSCRIPTEN_KEYBOARD_ELEMENT = '#canvas';
+    // Freeing a WebGL context makes Emscripten drop every event handler on its canvas
+    // (GL.deleteContext -> JSEvents.removeAllHandlersOnTarget). Exult re-creates the SDL renderer whenever the
+    // video settings change, and SDL does not register the handlers again: mouse and keyboard would be dead.
+    // The SDL window (and its handler data) survives, so keep the canvas handlers.
+    if (typeof JSEvents === 'object' && !JSEvents._keepCanvasHandlers) {
+      const orig = JSEvents.removeAllHandlersOnTarget;
+      JSEvents.removeAllHandlersOnTarget = (target, type) => { if (target === Module.canvas && type === undefined) return; return orig(target, type); };
+      JSEvents._keepCanvasHandlers = true;
+    }
+    FS.mkdirTree(HOME);
+    FS.mount(IDBFS, {}, HOME);
+    Module.addRunDependency('idbfs');
+    FS.syncfs(true, e => {
+      if (e) console.warn('syncfs load', e);
+      try { FS.stat(HOME + '/exult.cfg'); } catch (_) { FS.writeFile(HOME + '/exult.cfg', CFG); }
+      // Once: switch on digital music when the music package is there; afterwards the in-game setting decides.
+      if (have('music')) {
+        try { FS.stat(HOME + '/.web_audio_v1'); } catch (_) {
+          let c = FS.readFile(HOME + '/exult.cfg', {encoding: 'utf8'});
+          if (/<use_oggs>[^<]*<\/use_oggs>/.test(c)) c = c.replace(/<use_oggs>[^<]*<\/use_oggs>/, '<use_oggs>yes</use_oggs>');
+          else if (c.includes('<midi>')) c = c.replace('<midi>', '<midi><use_oggs>yes</use_oggs>');
+          else if (c.includes('<audio>')) c = c.replace('<audio>', '<audio><midi><use_oggs>yes</use_oggs></midi>');
+          else c = c.replace('<config>', '<config><audio><midi><use_oggs>yes</use_oggs></midi></audio>');
+          FS.writeFile(HOME + '/exult.cfg', c);
+          FS.writeFile(HOME + '/.web_audio_v1', '1');
+        }
+      }
+      Module.removeRunDependency('idbfs');
+    });
+  }],
+  onRuntimeInitialized: () => {
+    status.style.display = 'none';
+    setInterval(save, 15000);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
+    window.addEventListener('pagehide', save);
+    Module.canvas.focus();
+    Module.canvas.addEventListener('mousedown', () => Module.canvas.focus());
+    // The music (OGG, about 25 MB) loads after the start; until then the FM synth plays.
+    if (have('music')) { const m = document.createElement('script'); m.src = 'music.js'; document.body.appendChild(m); }
+    Module.callMain(['-c', HOME + '/exult.cfg', game === 'si' ? '--ss' : '--fov'].concat(mod ? ['--mod', mod] : []));
+  }
+};
+// Keep the aspect ratio without object-fit: SDL maps the mouse through the element's rectangle.
+function fit() {
+  const c = document.getElementById('canvas');
+  if (!c.width || !c.height) return;
+  const f = Math.min(innerWidth / c.width, innerHeight / c.height);
+  const w = Math.floor(c.width * f), h = Math.floor(c.height * f);
+  const want = [w + 'px', h + 'px', Math.floor((innerWidth - w) / 2) + 'px', Math.floor((innerHeight - h) / 2) + 'px'];
+  if (c.style.width !== want[0] || c.style.height !== want[1] || c.style.left !== want[2] || c.style.top !== want[3]) {
+    c.style.width = want[0]; c.style.height = want[1]; c.style.left = want[2]; c.style.top = want[3];
+  }
+}
+addEventListener('resize', fit);
+setInterval(fit, 500);
+if (!have(game)) {
+  status.textContent = 'No game package for "' + game + '". Run web/package.sh with your own game files.';
+} else {
+  for (const s of ['exult-data', game, 'sfx-' + game, mod ? 'mod-' + game : null, 'exult'].filter(n => n && (n === 'exult' || have(n)))) {
+    const el = document.createElement('script'); el.src = s + '.js'; el.async = false; document.body.appendChild(el);
+  }
+}
+</script>
+</body></html>

@@ -1,0 +1,52 @@
+# Exult for the browser (Emscripten, single-threaded, Asyncify).
+# Run from the top of the source tree after web/host_data.sh, with emsdk active:
+#   make -f web/Makefile.emscripten -j8
+# Result: web/out/exult.js and web/out/exult.wasm
+.DEFAULT_GOAL:=all
+SRC:=.
+EXEC:=web/out/exult.js
+EXEEXT:=.em
+SERVER_OBJS:=server/objserial.o server/servemsg.o server/server.o
+ICON_OBJS:=
+IOS_OBJS:=
+ANDROID_OBJS:=
+WIN32_OBJS:=
+# Object lists and VERSION from Makefile.common (everything before its first rule).
+web/vars.mk: Makefile.common
+	sed '/^all:/,$$d' Makefile.common > $@
+include web/vars.mk
+
+CXX:=em++
+CC:=emcc
+PORTS:=-sUSE_SDL=3 -sUSE_ZLIB=1 -sUSE_OGG=1 -sUSE_VORBIS=1
+OPT_LEVEL?=-O2
+CPPFLAGS:=-DVERSION=\"$(VERSION)\" -DEXULT_DATADIR=\"/exult/data\" \
+	-DHAVE_SYS_TYPES_H=1 -DHAVE_SYS_TIME_H=1 -DHAVE_SYS_SOCKET_H=0 -DHAVE_NETDB_H=0 \
+	-DHAVE_SNPRINTF -DUSE_FMOPL_MIDI -DHAVE_GETOPT_LONG -DHAVE_ZIP_SUPPORT \
+	-DUSE_HQ2X_SCALER -DUSE_HQ3X_SCALER -DUSE_XBR_SCALER \
+	-I$(SRC) -I$(SRC)/audio -I$(SRC)/audio/midi_drivers -I$(SRC)/conf -I$(SRC)/data \
+	-I$(SRC)/files -I$(SRC)/files/zip -I$(SRC)/gamemgr -I$(SRC)/gumps -I$(SRC)/headers \
+	-I$(SRC)/imagewin -I$(SRC)/objs -I$(SRC)/pathfinder -I$(SRC)/server \
+	-I$(SRC)/shapes -I$(SRC)/tools -I$(SRC)/usecode -I$(SRC)/shapes/shapeinf $(EXTRA_CPPFLAGS)
+# -fexceptions: without it Exult aborts at startup with an uncaught exception.
+CXXFLAGS:=-MMD -std=c++17 $(OPT_LEVEL) -fexceptions $(PORTS) -Wno-deprecated-declarations $(EXTRA_CXXFLAGS)
+CFLAGS:=-MMD $(OPT_LEVEL) $(PORTS)
+# Asyncify: Exult's loops call SDL_Delay; EXIT_RUNTIME so the page learns when Exult quits (Module.onExit).
+LDFLAGS:=$(OPT_LEVEL) $(PORTS) -fexceptions -sASYNCIFY -sASYNCIFY_STACK_SIZE=131072 -sALLOW_MEMORY_GROWTH=1 \
+	-sINITIAL_MEMORY=134217728 -sSTACK_SIZE=1048576 -sFORCE_FILESYSTEM=1 -lidbfs.js -sEXIT_RUNTIME=1 \
+	-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,callMain -sINVOKE_RUN=0 $(EXTRA_LDFLAGS)
+
+%.o: %.cc
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -c -o $@ $<
+%.o: %.c
+	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
+
+all: $(EXEC)
+
+$(EXEC): $(OBJS)
+	@mkdir -p web/out
+	$(CXX) $(LDFLAGS) -o $@ $(OBJS)
+
+-include $(OBJS:.o=.d)
